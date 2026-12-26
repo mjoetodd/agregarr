@@ -33,6 +33,7 @@ export interface MaintainerrCollection {
   type: number;
   keepLogsForMonths: number;
   addDate: string;
+  mediaCount?: number;
   handledMediaAmount: number;
   lastDurationInSeconds: number;
   tautulliWatchedPercentOverride: number | null;
@@ -56,12 +57,86 @@ class MaintainerrAPI {
     });
   }
 
+  /**
+   * Fetch the FULL media list for one collection.
+   *
+   * The `media` array embedded in `GET /api/collections` is only a short
+   * preview (the 2 most recently added items), so consumers that search it
+   * for membership — e.g. the overlay engine's daysUntilAction lookup —
+   * silently miss every other item. The paginated content endpoint returns
+   * the complete roster; page through it, deduping by media id, until a
+   * page adds nothing new (some Maintainerr versions ignore the page
+   * parameter and return the full list on every page).
+   */
+  private async getCollectionMedia(
+    collectionId: number,
+    expectedCount?: number
+  ): Promise<MaintainerrMedia[]> {
+    const byId = new Map<number, MaintainerrMedia>();
+    const maxPages = 200;
+
+    for (let page = 0; page < maxPages; page++) {
+      const response = await this.axios.get<{
+        items: MaintainerrMedia[];
+        totalSize?: number;
+      }>(`/api/collections/media/${collectionId}/content/${page}`);
+
+      const items = response.data?.items ?? [];
+      if (items.length === 0) {
+        break;
+      }
+
+      let added = 0;
+      for (const item of items) {
+        if (item && typeof item.id === 'number' && !byId.has(item.id)) {
+          byId.set(item.id, item);
+          added++;
+        }
+      }
+
+      if (added === 0) {
+        break;
+      }
+      if (expectedCount !== undefined && byId.size >= expectedCount) {
+        break;
+      }
+    }
+
+    return [...byId.values()];
+  }
+
   public async getCollections(): Promise<MaintainerrCollection[]> {
     try {
       const response = await this.axios.get<MaintainerrCollection[]>(
         '/api/collections'
       );
-      return response.data;
+      const collections = response.data;
+
+      // Replace each collection's preview `media` with its full media
+      // list. If the full fetch fails for a collection, keep the embedded
+      // preview rather than failing the whole call.
+      for (const collection of collections) {
+        try {
+          const fullMedia = await this.getCollectionMedia(
+            collection.id,
+            collection.mediaCount
+          );
+          if (fullMedia.length > 0) {
+            collection.media = fullMedia;
+          }
+        } catch (e) {
+          logger.warn(
+            'Failed to fetch full media for Maintainerr collection; falling back to embedded preview',
+            {
+              label: 'Maintainerr API',
+              collectionId: collection.id,
+              errorMessage: e.message,
+            }
+          );
+        }
+      }
+
+      return collections;
     } catch (e) {
       logger.error('Something went wrong fetching Maintainerr collections', {
         label: 'Maintainerr API',
