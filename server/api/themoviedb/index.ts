@@ -157,7 +157,7 @@ class TheMovieDb extends ExternalAPI {
         },
       }
     );
-    this.region = region;
+    this.region = region ?? 'US';
     this.originalLanguage = originalLanguage;
   }
 
